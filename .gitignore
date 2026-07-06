@@ -1,2 +1,68 @@
-/postgres-keycloak-data
-2024__yandex-architecture-sso.code-workspace
+# OS / editors
+.DS_Store
+**/.DS_Store
+.idea/
+.vscode/
+*.code-workspace
+*.swp
+*.swo
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Python / FastAPI
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node / frontend
+node_modules/
+**/node_modules/
+.pnp/
+**/.pnp/
+.pnp.js
+**/.pnp.js
+coverage/
+**/coverage/
+build/
+**/build/
+dist/
+**/dist/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# .NET
+bin/
+obj/
+**/bin/
+**/obj/
+
+# Docker/database runtime data
+postgres-*-data/
+**/postgres-*-data/
+pgdata/
+**/pgdata/
+clickhouse-data/
+**/clickhouse-data/
+minio-data/
+**/minio-data/
+nginx-cache/
+**/nginx-cache/
+
+# Runtime logs and temp files
+logs/
+**/logs/
+*.log
+tmp/
+**/tmp/
+*.tmp
