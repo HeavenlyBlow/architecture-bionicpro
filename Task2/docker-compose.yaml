@@ -154,8 +154,11 @@ services:
       FRONTEND_URL: http://localhost:3000
       PROFILE_SERVICE_URL: http://profile-service:8080
       REPORTS_API_URL: http://reports-api:8080
-      COOKIE_SECURE: "true"
+      # Local smoke flow runs over http://localhost:3000. Keep this true behind HTTPS.
+      COOKIE_SECURE: "false"
       SESSION_TTL_SECONDS: "3600"
+      LOGIN_STATE_TTL_SECONDS: "1800"
+      AUTH_STATE_SECRET: bionicpro-auth-state-secret
     depends_on:
       - keycloak
       - profile-service

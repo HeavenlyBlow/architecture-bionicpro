@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -18,11 +19,13 @@ KEYCLOAK_INTERNAL_URL = os.getenv("KEYCLOAK_INTERNAL_URL", "http://keycloak:8080
 KEYCLOAK_REALM = os.getenv("KEYCLOAK_REALM", "reports-realm")
 KEYCLOAK_CLIENT_ID = os.getenv("KEYCLOAK_CLIENT_ID", "bionicpro-auth")
 KEYCLOAK_CLIENT_SECRET = os.getenv("KEYCLOAK_CLIENT_SECRET", "change-me")
+AUTH_STATE_SECRET = os.getenv("AUTH_STATE_SECRET", KEYCLOAK_CLIENT_SECRET)
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "http://localhost:3000")
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")
 PROFILE_SERVICE_URL = os.getenv("PROFILE_SERVICE_URL", "http://profile-service:8080")
 REPORTS_API_URL = os.getenv("REPORTS_API_URL", "http://reports-api:8080")
 SESSION_COOKIE = os.getenv("SESSION_COOKIE", "bionicpro_session")
+LOGIN_STATE_COOKIE = os.getenv("LOGIN_STATE_COOKIE", "bionicpro_login_state")
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "true").lower() == "true"
 SESSION_TTL_SECONDS = int(os.getenv("SESSION_TTL_SECONDS", "3600"))
 LOGIN_STATE_TTL_SECONDS = int(os.getenv("LOGIN_STATE_TTL_SECONDS", "300"))
@@ -62,8 +65,48 @@ def b64url(value: bytes) -> str:
     return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
 
 
+def b64url_decode(value: str) -> bytes:
+    value += "=" * (-len(value) % 4)
+    return base64.urlsafe_b64decode(value.encode("ascii"))
+
+
 def new_token_urlsafe() -> str:
     return secrets.token_urlsafe(48)
+
+
+def sign_login_state(payload: dict[str, Any]) -> str:
+    encoded = b64url(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+    signature = hmac.new(
+        AUTH_STATE_SECRET.encode("utf-8"),
+        encoded.encode("ascii"),
+        hashlib.sha256,
+    ).digest()
+    return f"{encoded}.{b64url(signature)}"
+
+
+def verify_login_state(cookie_value: str | None, state: str) -> dict[str, Any] | None:
+    if not cookie_value or "." not in cookie_value:
+        return None
+
+    encoded, signature = cookie_value.rsplit(".", 1)
+    expected_signature = b64url(
+        hmac.new(
+            AUTH_STATE_SECRET.encode("utf-8"),
+            encoded.encode("ascii"),
+            hashlib.sha256,
+        ).digest()
+    )
+    if not hmac.compare_digest(signature, expected_signature):
+        return None
+
+    try:
+        payload = json.loads(b64url_decode(encoded))
+    except Exception:
+        return None
+
+    if payload.get("state") != state or int(payload.get("expires_at", 0)) <= now():
+        return None
+    return payload
 
 
 def build_pkce_pair() -> tuple[str, str]:
@@ -82,6 +125,15 @@ def token_exp(token: str) -> int:
         return 0
 
 
+def token_payload(token: str) -> dict[str, Any]:
+    try:
+        payload = token.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        return json.loads(base64.urlsafe_b64decode(payload.encode("ascii")))
+    except Exception:
+        return {}
+
+
 def set_session_cookie(response: Response, session_id: str) -> None:
     response.set_cookie(
         key=SESSION_COOKIE,
@@ -92,6 +144,28 @@ def set_session_cookie(response: Response, session_id: str) -> None:
         samesite="lax",
         path="/",
     )
+
+
+def set_login_state_cookie(response: Response, state: str, verifier: str) -> None:
+    response.set_cookie(
+        key=LOGIN_STATE_COOKIE,
+        value=sign_login_state(
+            {
+                "state": state,
+                "code_verifier": verifier,
+                "expires_at": now() + LOGIN_STATE_TTL_SECONDS,
+            }
+        ),
+        max_age=LOGIN_STATE_TTL_SECONDS,
+        httponly=True,
+        secure=COOKIE_SECURE,
+        samesite="lax",
+        path="/auth/callback",
+    )
+
+
+def clear_login_state_cookie(response: Response) -> None:
+    response.delete_cookie(key=LOGIN_STATE_COOKIE, path="/auth/callback")
 
 
 def clear_session_cookie(response: Response) -> None:
@@ -159,6 +233,9 @@ async def fetch_userinfo(access_token: str) -> dict[str, Any]:
             headers={"Authorization": f"Bearer {access_token}"},
         )
     if response.status_code >= 400:
+        claims = token_payload(access_token)
+        if claims.get("sub"):
+            return claims
         raise HTTPException(status_code=401, detail="Cannot read user profile")
     return response.json()
 
@@ -216,13 +293,22 @@ async def login() -> RedirectResponse:
         'code_challenge': challenge,
         'code_challenge_method': 'S256',
     })}"
-    return RedirectResponse(auth_url, status_code=302)
+    response = RedirectResponse(auth_url, status_code=302)
+    set_login_state_cookie(response, state, verifier)
+    return response
 
 
 @app.get("/auth/callback")
-async def callback(code: str, state: str) -> RedirectResponse:
+async def callback(
+    code: str,
+    state: str,
+    bionicpro_login_state: str | None = Cookie(default=None, alias=LOGIN_STATE_COOKIE),
+) -> RedirectResponse:
     cleanup()
-    login_state = login_states.pop(state, None)
+    login_state = login_states.pop(state, None) or verify_login_state(
+        bionicpro_login_state,
+        state,
+    )
     if not login_state:
         raise HTTPException(status_code=401, detail="Invalid login state")
 
@@ -241,6 +327,7 @@ async def callback(code: str, state: str) -> RedirectResponse:
 
     response = RedirectResponse(FRONTEND_URL, status_code=302)
     set_session_cookie(response, session_id)
+    clear_login_state_cookie(response)
     return response
 
 

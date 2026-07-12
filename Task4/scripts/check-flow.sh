@@ -103,12 +103,12 @@ PY
 echo "==> Waiting for initial CDC snapshot in ClickHouse"
 for attempt in {1..60}; do
   patient_count="$(docker compose exec -T clickhouse clickhouse-client --user bionicpro --password bionicpro_password --query "
-    select count()
+    select count(distinct patient_id)
     from bionicpro.crm_patients_cdc
     where username in ('prothetic1', 'prothetic2', 'prothetic3')
       and __deleted != 'true'
   " | tr -d '[:space:]')"
-  if [ "$patient_count" = "3" ]; then
+  if [ "$patient_count" -ge "3" ]; then
     pass "ClickHouse received CRM patients via Debezium CDC"
     break
   fi

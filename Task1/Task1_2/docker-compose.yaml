@@ -86,6 +86,8 @@ services:
       PROFILE_SERVICE_URL: http://profile-service:8080
       COOKIE_SECURE: "true"
       SESSION_TTL_SECONDS: "3600"
+      LOGIN_STATE_TTL_SECONDS: "1800"
+      AUTH_STATE_SECRET: bionicpro-auth-state-secret
     depends_on:
       - keycloak
       - profile-service
