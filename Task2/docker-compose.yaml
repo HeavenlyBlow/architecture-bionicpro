@@ -1,0 +1,172 @@
+services:
+  api-gateway:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./api-gateway/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - frontend
+      - bionicpro-auth
+
+  keycloak_db:
+    image: postgres:14
+    environment:
+      POSTGRES_DB: keycloak_db
+      POSTGRES_USER: keycloak_user
+      POSTGRES_PASSWORD: keycloak_password
+    volumes:
+      - ./postgres-keycloak-data:/var/lib/postgresql/data
+    ports:
+      - "5433:5432"
+  keycloak:
+    image: quay.io/keycloak/keycloak:21.1
+    environment:
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://keycloak_db:5432/keycloak_db
+      KC_DB_USERNAME: keycloak_user
+      KC_DB_PASSWORD: keycloak_password
+    command: 
+      - start-dev
+      - --import-realm
+    volumes:
+      - ./keycloak/realm-export.json:/opt/keycloak/data/import/realm-export.json
+    ports:
+      - "8080:8080"
+    depends_on:
+      - keycloak_db
+      - openldap
+
+  openldap:
+    image: osixia/openldap:1.5.0
+    environment:
+      LDAP_ORGANISATION: BionicPRO
+      LDAP_DOMAIN: example.com
+      LDAP_ADMIN_PASSWORD: admin
+      LDAP_CONFIG_PASSWORD: config
+    volumes:
+      - ./ldap/config.ldif:/container/service/slapd/assets/config/bootstrap/ldif/custom/config.ldif:ro
+    command: --copy-service
+    ports:
+      - "389:389"
+
+  profile-db:
+    image: postgres:14
+    environment:
+      POSTGRES_DB: profiles
+      POSTGRES_USER: profile_user
+      POSTGRES_PASSWORD: profile_password
+    volumes:
+      - ./postgres-profile-data:/var/lib/postgresql/data
+
+  profile-service:
+    build:
+      context: ./profile-service
+      dockerfile: Dockerfile
+    environment:
+      ASPNETCORE_URLS: http://+:8080
+      PROFILE_DB_CONNECTION: Host=profile-db;Port=5432;Database=profiles;Username=profile_user;Password=profile_password
+    depends_on:
+      - profile-db
+
+  source-db:
+    image: postgres:14
+    environment:
+      POSTGRES_DB: bionicpro_source
+      POSTGRES_USER: source_user
+      POSTGRES_PASSWORD: source_password
+    volumes:
+      - ./source-db/init:/docker-entrypoint-initdb.d:ro
+      - ./postgres-source-data:/var/lib/postgresql/data
+    ports:
+      - "5434:5432"
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.3
+    environment:
+      CLICKHOUSE_DB: bionicpro
+      CLICKHOUSE_USER: bionicpro
+      CLICKHOUSE_PASSWORD: bionicpro_password
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    volumes:
+      - ./clickhouse-data:/var/lib/clickhouse
+
+  airflow:
+    image: apache/airflow:2.9.3-python3.12
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-db:5432/airflow
+      AIRFLOW__WEBSERVER__SECRET_KEY: bionicpro-airflow-secret
+      CLICKHOUSE_USER: bionicpro
+      CLICKHOUSE_PASSWORD: bionicpro_password
+      _PIP_ADDITIONAL_REQUIREMENTS: clickhouse-connect==0.7.19 psycopg2-binary==2.9.9
+    command: >
+      bash -c "airflow db init &&
+               airflow users create --username admin --password admin --firstname Bionic --lastname Pro --role Admin --email admin@example.com || true &&
+               airflow scheduler &
+               exec airflow webserver"
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags:ro
+    ports:
+      - "8081:8080"
+    depends_on:
+      - airflow-db
+      - source-db
+      - clickhouse
+
+  airflow-db:
+    image: postgres:14
+    environment:
+      POSTGRES_DB: airflow
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+    volumes:
+      - ./postgres-airflow-data:/var/lib/postgresql/data
+
+  reports-api:
+    build:
+      context: ./reports-api
+      dockerfile: Dockerfile
+    environment:
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_DATABASE: bionicpro
+      CLICKHOUSE_USER: bionicpro
+      CLICKHOUSE_PASSWORD: bionicpro_password
+    depends_on:
+      - clickhouse
+
+  bionicpro-auth:
+    build:
+      context: ./bionicpro-auth
+      dockerfile: Dockerfile
+    environment:
+      KEYCLOAK_PUBLIC_URL: http://localhost:8080
+      KEYCLOAK_INTERNAL_URL: http://keycloak:8080
+      KEYCLOAK_REALM: reports-realm
+      KEYCLOAK_CLIENT_ID: bionicpro-auth
+      KEYCLOAK_CLIENT_SECRET: bionicpro-auth-secret
+      PUBLIC_BASE_URL: http://localhost:3000
+      FRONTEND_URL: http://localhost:3000
+      PROFILE_SERVICE_URL: http://profile-service:8080
+      REPORTS_API_URL: http://reports-api:8080
+      # Local smoke flow runs over http://localhost:3000. Keep this true behind HTTPS.
+      COOKIE_SECURE: "false"
+      SESSION_TTL_SECONDS: "3600"
+      LOGIN_STATE_TTL_SECONDS: "1800"
+      AUTH_STATE_SECRET: bionicpro-auth-state-secret
+    depends_on:
+      - keycloak
+      - profile-service
+      - reports-api
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    environment:
+      REACT_APP_API_URL: http://localhost:3000
